@@ -1136,6 +1136,11 @@ wp-modernizer --config config.yaml resume example-site --run-id "<run-id>"
 
 A documentação detalhada está separada por responsabilidade.
 
+### [Decisões e referências técnicas](docs/technical-decisions.md)
+
+O catálogo vincula decisões ao código, aos testes e às fontes consultadas. Os
+[achados da auditoria](docs/technical-audit-findings.md) registram as prioridades e os pontos de revisão.
+
 ### [Configuração](docs/configuration.md)
 
 Detalha:

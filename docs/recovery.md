@@ -1,5 +1,8 @@
 # Recuperação e preservação em caso de falha
 
+Consulte a [fundamentação de backup e recuperação](technical-decisions.md#backup-e-recuperação)
+para relacionar as verificações aos seus contratos e limites.
+
 A rota de modernização completa fica no manifesto: classe e versão WordPress inicial, identidade
 e revisão da política, checkpoints ordenados, requisitos PHP, binários selecionados e
 `planned_steps`. O histórico de steps registra os checkpoints concluídos; `last_successful_step` e
