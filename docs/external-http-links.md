@@ -132,6 +132,9 @@ operadores autorizados.
 
 ## Referências técnicas
 
+A [auditoria do relatório](technical-decisions.md#relatório-de-links-externos-http) vincula estas
+referências à implementação e registra a data e as versões consultadas.
+
 - Esquema de tabelas e chaves do WordPress. [`wp_get_db_schema()`](https://developer.wordpress.org/reference/functions/wp_get_db_schema/)
 - Configuração literal de URLs, prefixo e Multisite. [Handbook do WordPress](https://developer.wordpress.org/apis/wp-config-php/)
 - Parsing de componentes e validação de URLs na biblioteca padrão. [`urllib.parse`](https://docs.python.org/3/library/urllib.parse.html)

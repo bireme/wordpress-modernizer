@@ -32,7 +32,10 @@ o código não comprova disponibilidade ou aprovação organizacional. O resolve
 as famílias 6.9, 7.0 e 7.1 declaradas em `FINAL_COMPATIBILITY`, incluindo patches.
 A rota final exige PHP `current` entre 8.1 e 8.5; o checkpoint 6.8 exige 8.1 a 8.4.
 O alvo não pode ser anterior à versão detectada e, para a rota legacy, deve superar 6.8.
-Sem alvo aceito/runtimes válidos, a rota é bloqueada, inclusive em `migrate` e dry-run.
+`update` e `pipeline` exigem rota pronta, inclusive em dry-run. `migrate` pode ser planejado e
+executado com a rota de modernização bloqueada, sujeito às capacidades e às verificações das
+etapas de migração. Quando uma etapa recebe runtime explícito, ele continua sujeito à sua
+validação.
 Não há scraping durante `plan`; o valor resolvido fica preso ao manifesto do run.
 O binário existir não basta: `plan` executa somente `<binary> -v`,
 confirma a família real e rejeita divergências. Os valores são argumentos estruturados, não

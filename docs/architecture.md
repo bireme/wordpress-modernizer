@@ -1,5 +1,8 @@
 # Arquitetura
 
+O [catálogo de decisões técnicas](technical-decisions.md) vincula os ADRs à implementação,
+aos testes e às fontes verificadas.
+
 A modernização de versões é uma política declarativa e versionada do domínio. Ela não conhece
 subprocessos: recebe uma versão WordPress, runtimes já inspecionados e um destino resolvido, e
 produz uma rota imutável. Portas separadas inspecionam a versão da origem, descobrem PHP, resolvem
@@ -92,5 +95,5 @@ Hardlinks remotos viram cópias regulares;
 ACLs, xattrs e atime não são preservados. Falhas podem deixar uma árvore parcial, como antes;
 não há staging global ou mudança na autorização de mutações, que continua restrita a TESTE.
 
-Referências: [tarfile e encoding](https://docs.python.org/3/library/tarfile.html),
+Referências: [tarfile e encoding no Python 3.10](https://docs.python.org/3.10/library/tarfile.html),
 [Paramiko Channel e drenagem antes do status](https://docs.paramiko.org/en/stable/api/channel.html).

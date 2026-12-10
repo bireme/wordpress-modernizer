@@ -29,8 +29,8 @@ web ou instala pacotes. `plan` pode exibir comandos administrativos como orienta
 executa. A orientação APT só é específica quando Debian/Ubuntu é detectado e `apt-cache policy`
 confirma um candidato no repositório já configurado.
 
-A rota segue o [guia oficial de atualização do WordPress](https://developer.wordpress.org/advanced-administration/upgrade/upgrading/)
-e a [matriz oficial de compatibilidade PHP](https://make.wordpress.org/core/handbook/references/php-compatibility-and-wordpress-versions/).
+A escolha de checkpoints é uma política do Modernizer. O [catálogo de decisões técnicas](technical-decisions.md#wordpress-e-wp-cli)
+registra como o guia oficial de atualização e a matriz de compatibilidade do WordPress fundamentam a rota.
 
 - `inventory` acrescenta caminhos e configuração ao diagnóstico local. Versões WordPress/PHP/WP-CLI,
   tema ativo, plugins, URL e contagens de widgets permanecem placeholders `indisponível`.
@@ -132,7 +132,9 @@ Para uma instalação, `migrate` executa:
 Para instalações aninhadas cadastradas, o planner ordena por profundidade e caminho:
 primeiro executa as etapas 1–7 de todas, depois 8–12 de cada uma. O service cria uma
 pendência de search-replace no plano normal; a execução determina o trabalho necessário.
-Mesmo `migrate` e o dry-run exigem uma rota WordPress/PHP pronta no CLI atual.
+`migrate` pode prosseguir com a modernização bloqueada se as capacidades e verificações de
+suas etapas forem atendidas. `update` e `pipeline` exigem rota WordPress/PHP pronta, inclusive
+em dry-run. Em `plan`, consulte `execution_readiness` por operação.
 
 No `pipeline`, toda a migração precede as etapas de atualização abaixo, por instalação.
 O search-replace não é repetido na fase de atualização. O comando `update` lê a versão
