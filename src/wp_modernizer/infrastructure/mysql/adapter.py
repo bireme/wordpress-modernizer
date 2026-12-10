@@ -18,6 +18,7 @@ from wp_modernizer.domain.errors import (
     InfrastructureError,
     UnsafeOperationError,
 )
+from wp_modernizer.domain.external_http import HttpScanRow
 from wp_modernizer.domain.models import DatabaseProbeResult, SourceDatabaseConnection
 from wp_modernizer.domain.multisite import BlogRow, NetworkRow, NetworkSnapshot, require
 from wp_modernizer.domain.widgets import WidgetOption, WidgetSnapshot
@@ -33,12 +34,15 @@ class MySQLAdapter:
         runner: CommandRunner,
         mysql_bin: str = "mysql",
         mysqldump_bin: str = "mysqldump",
+        *,
+        isolated_query_defaults: bool = False,
     ) -> None:
         self._endpoints = endpoints
         self._secrets = secrets
         self._runner = runner
         self._mysql = mysql_bin
         self._dump = mysqldump_bin
+        self._isolated_query_defaults = isolated_query_defaults
 
     def get_database(self, endpoint_id: str) -> DatabaseConfig:
         try:
@@ -182,6 +186,129 @@ class MySQLAdapter:
             )
         self._ensure_success(result.return_code, result.stderr)
 
+    def external_http_tables(self, endpoint_id: str, database: str) -> set[str]:
+        self._assert_http_target(endpoint_id, database)
+        rows = self._query(endpoint_id, "SHOW FULL TABLES", database)
+        return {
+            row.removesuffix("\tBASE TABLE")
+            for row in rows.splitlines()
+            if row.endswith("\tBASE TABLE")
+        }
+
+    def _assert_http_target(self, endpoint_id: str, database: str) -> None:
+        if (
+            self.get_database(endpoint_id).environment is not Environment.TEST
+            or not database
+            or database.startswith("-")
+            or any(c in database for c in "\x00\r\n")
+        ):
+            raise UnsafeOperationError("Destino do relatório HTTP inválido")
+
+    def scan_external_http(
+        self,
+        endpoint_id: str,
+        database: str,
+        prefix: str,
+        tables: set[str],
+        site_ids: list[int],
+        *,
+        multisite: bool,
+    ) -> Iterator[HttpScanRow]:
+        self._assert_http_target(endpoint_id, database)
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,56}", prefix):
+            raise UnsafeOperationError("Prefixo do relatório HTTP inválido")
+        for site_id in site_ids:
+            if site_id <= 0:
+                raise UnsafeOperationError("ID de site inválido")
+            site_prefix = prefix if site_id == 1 else f"{prefix}{site_id}_"
+            if not {site_prefix + name for name in ("posts", "options")} <= tables:
+                raise InfrastructureError("Tabelas principais do site ausentes")
+            for name, pk, fields in (
+                (
+                    "posts",
+                    "ID",
+                    ("post_title", "post_content", "post_excerpt", "post_content_filtered"),
+                ),
+                ("postmeta", "meta_id", ("meta_value",)),
+                ("options", "option_id", ("option_value",)),
+                ("termmeta", "meta_id", ("meta_value",)),
+                ("term_taxonomy", "term_taxonomy_id", ("description",)),
+                ("comments", "comment_ID", ("comment_content", "comment_author_url")),
+                ("commentmeta", "meta_id", ("meta_value",)),
+                ("links", "link_id", ("link_url", "link_image", "link_rss", "link_description")),
+            ):
+                table = site_prefix + name
+                if table in tables:
+                    for field in fields:
+                        yield from self._scan_http_field(
+                            endpoint_id, database, site_id, table, name, pk, field
+                        )
+        if multisite:
+            for name in ("sitemeta", "blogmeta"):
+                table = prefix + name
+                if table in tables:
+                    yield from self._scan_http_field(
+                        endpoint_id, database, None, table, name, "meta_id", "meta_value"
+                    )
+
+    def _scan_http_field(
+        self,
+        endpoint_id: str,
+        database: str,
+        site_id: int | None,
+        table: str,
+        content_type: str,
+        pk: str,
+        field: str,
+    ) -> Iterator[HttpScanRow]:
+        cursor = 0
+        blog_metadata = content_type == "blogmeta"
+        post = content_type == "posts"
+        if post:
+            extra = (
+                ",CASE post_type WHEN 'post' THEN 'post' WHEN 'page' THEN 'page' "
+                "WHEN 'attachment' THEN 'attachment' WHEN 'revision' THEN 'revision' "
+                "ELSE 'custom_post_type' END"
+            )
+        else:
+            extra = ",blog_id" if blog_metadata else ""
+        while True:
+            # Static columns and a validated WordPress table name. The broad
+            # filter also admits JSON with escaped slashes and HTML entities.
+            value = f"CONVERT({field} USING utf8mb4)"
+            sql = (
+                f"SELECT {pk},IF(OCTET_LENGTH({value})<=65536,HEX({value}),NULL){extra} "  # noqa: S608
+                f"FROM `{table}` "
+                f"WHERE {pk}>{cursor} AND (LOCATE('http',LOWER({field}))>0 "
+                f"OR LOCATE('&#',{field})>0 OR LOCATE(CONCAT(CHAR(92),'u00'),LOWER({field}))>0) "
+                f"ORDER BY {pk} LIMIT 100"
+            )
+            lines = self._query(endpoint_id, sql, database).splitlines()
+            for line in lines:
+                cells = line.split("\t")
+                if len(cells) != (3 if extra else 2) or int(cells[0]) <= cursor:
+                    raise InfrastructureError("Resultado SQL inesperado no relatório HTTP")
+                cursor = int(cells[0])
+                site = int(cells[2]) if blog_metadata else site_id
+                encoded = cells[1]
+                if encoded == "NULL":
+                    # A single large value must not inflate the rest of the batch.
+                    oversized_sql = f"SELECT HEX({value}) FROM `{table}` WHERE {pk}={cursor}"  # noqa: S608
+                    oversized = self._query(endpoint_id, oversized_sql, database).splitlines()
+                    if len(oversized) != 1 or not oversized[0] or oversized[0] == "NULL":
+                        raise InfrastructureError("Campo grande mudou durante a análise HTTP")
+                    encoded = oversized[0]
+                yield HttpScanRow(
+                    site,
+                    table,
+                    cursor,
+                    field,
+                    cells[2] if post else content_type,
+                    bytes.fromhex(encoded).decode("utf-8", errors="replace"),
+                )
+            if len(lines) < 100:
+                return
+
     def inspect_site_urls(self, endpoint_id: str, database: str, prefix: str) -> Mapping[str, str]:
         require(
             self.get_database(endpoint_id).environment is Environment.TEST,
@@ -203,13 +330,17 @@ class MySQLAdapter:
         )
         return {row[0]: bytes.fromhex(row[1]).decode("utf-8") for row in rows}
 
-    def inspect_network(self, endpoint_id: str, database: str, prefix: str) -> NetworkSnapshot:
+    def inspect_network(
+        self, endpoint_id: str, database: str, prefix: str, *, base_tables: set[str] | None = None
+    ) -> NetworkSnapshot:
         require(
             self.get_database(endpoint_id).environment is Environment.TEST,
             "inspeção estrutural restrita a TESTE",
         )
         require(bool(re.fullmatch(r"[A-Za-z0-9_]{1,56}", prefix)), "prefixo inseguro")
-        tables = set(self._query(endpoint_id, "SHOW TABLES", database).splitlines())
+        tables = base_tables
+        if tables is None:
+            tables = set(self._query(endpoint_id, "SHOW TABLES", database).splitlines())
         require({prefix + "site", prefix + "blogs"} <= tables, "tabelas site/blogs ausentes")
 
         def rows(table: str, columns: str) -> list[list[str]]:
@@ -470,18 +601,29 @@ class MySQLAdapter:
 
     def _run_query(self, endpoint_id: str, sql: str, database: str = "") -> CommandResult:
         endpoint = self.get_database(endpoint_id)
+        default_option = (
+            "--defaults-file" if self._isolated_query_defaults else "--defaults-extra-file"
+        )
         with self._defaults_file(endpoint) as defaults:
             argv = [
                 self._mysql,
-                f"--defaults-extra-file={defaults}",
+                f"{default_option}={defaults}",
                 "--batch",
                 "--raw",
                 "--skip-column-names",
             ]
+            if self._isolated_query_defaults:
+                argv.extend([f"--host={endpoint.host}", f"--port={endpoint.port}"])
+                if endpoint.host.lower() != "localhost":
+                    argv.append("--protocol=TCP")
+                # MySQL reads .mylogin.cnf even with --defaults-file.
+                environment = {"MYSQL_TEST_LOGIN_FILE": str(defaults / ".login")}
+            else:
+                environment = None
             if database:
                 argv.append(database)
             argv.extend(["--execute", sql])
-            result = self._runner.run(argv, timeout=60)
+            result = self._runner.run(argv, timeout=60, environment=environment)
         return result
 
     def _run_source_query(self, connection: SourceDatabaseConnection, sql: str) -> CommandResult:

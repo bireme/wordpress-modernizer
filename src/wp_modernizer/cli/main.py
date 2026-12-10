@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 import click
 
+from wp_modernizer.application.external_http import ExternalHttpReports
 from wp_modernizer.application.modernization import ModernizationPlanning
 from wp_modernizer.application.ports import CommandRunner, ExecutableLocator, SecretProvider
 from wp_modernizer.application.service import ModernizerService
@@ -19,6 +20,7 @@ from wp_modernizer.domain.enums import Environment, Operation, RunStatus
 from wp_modernizer.domain.errors import ModernizerError
 from wp_modernizer.domain.path_parser import InstallationPathParser
 from wp_modernizer.infrastructure.command import SubprocessCommandRunner
+from wp_modernizer.infrastructure.external_http import LocalExternalHttpSource
 from wp_modernizer.infrastructure.filesystem import LocalFileSystem
 from wp_modernizer.infrastructure.managed_plugins import ManagedPluginRefresher
 from wp_modernizer.infrastructure.modernization import (
@@ -64,7 +66,8 @@ def build_service(
     executable_locator: ExecutableLocator | None = None,
 ) -> ModernizerService:
     """Composition root da aplicação; dependências opcionais mantêm os testes sem subprocessos."""
-    command_runner = ObservedCommandRunner(runner or SubprocessCommandRunner())
+    raw_runner = runner or SubprocessCommandRunner()
+    command_runner = ObservedCommandRunner(raw_runner)
     secret_provider = secrets or EnvironmentSecretProvider()
     filesystem = LocalFileSystem()
     key_transport = RSyncSSHAdapter(config.servers, secret_provider, command_runner)
@@ -114,6 +117,16 @@ def build_service(
         SystemClock(),
         UUIDGenerator(),
         operations,
+        # Report batches contain raw content and must bypass command output logging.
+        external_http=ExternalHttpReports(
+            config,
+            LocalExternalHttpSource(
+                config,
+                MySQLAdapter(
+                    config.databases, secret_provider, raw_runner, isolated_query_defaults=True
+                ),
+            ),
+        ),
         modernization=ModernizationPlanning(
             config,
             ssh,
@@ -303,6 +316,9 @@ def _mutable_command(operation: Operation) -> Any:
                     restore_widgets=restore_widgets,
                     reporter=reporter,
                 )
+            if execution_log is not None:
+                for result in report.external_http_reports:
+                    execution_log.structured.event("external_http_report", **_serialize(result))
             if as_json:
                 payload = _serialize(report)
                 if execution_log is not None:
@@ -369,6 +385,8 @@ def resume(
                 restore_widgets=restore_widgets,
                 reporter=reporter,
             )
+        for result in report.external_http_reports:
+            execution_log.structured.event("external_http_report", **_serialize(result))
         if as_json:
             payload = _serialize(report)
             payload["log_path"] = str(execution_log.path)

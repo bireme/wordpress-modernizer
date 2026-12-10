@@ -176,3 +176,10 @@ para as proteções da migração.
 atua na validação de widgets da atualização. `resume` exige `--run-id`, aceita
 `--dry-run`/`--restore-widgets` e reutiliza a autorização original de substituição,
 sem aceitar `--replace-existing` novamente. Veja [códigos de saída](../README.md#códigos-de-saída).
+
+## Revisão de links externos HTTP
+
+Ao concluir uma modernização em TESTE, consulte o caminho e as contagens de
+`External HTTP` no resumo da CLI ou no evento `external_http_report` do log.
+Veja o escopo e a interpretação dos campos no
+[relatório de links externos HTTP](external-http-links.md).

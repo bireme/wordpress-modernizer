@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, cast
 
 from wp_modernizer.application.dependencies import required_capabilities
+from wp_modernizer.application.external_http import ExternalHttpReports
 from wp_modernizer.application.modernization import ModernizationPlanning
 from wp_modernizer.application.ports import (
     CapabilityProbePort,
@@ -58,8 +59,10 @@ class ModernizerService:
         ids: IdGenerator,
         operations: MutableOperations,
         modernization: ModernizationPlanning | None = None,
+        external_http: ExternalHttpReports | None = None,
     ) -> None:
         self._modernization = modernization
+        self._external_http = external_http
         self.config = config
         self._probe = probe
         self._state = state
@@ -342,7 +345,7 @@ class ModernizerService:
             "manifest": manifest,
         }
         steps = tuple(OperationStep(step, self._operations) for step in planned_steps)
-        return self._runner.run(
+        result = self._runner.run(
             manifest,
             path,
             steps,
@@ -350,6 +353,7 @@ class ModernizerService:
             required_capabilities(config=self.config, steps=planned_steps, dry_run=dry_run),
             reporter,
         )
+        return self._collect_external_http(result)
 
     def resume(
         self,
@@ -436,7 +440,7 @@ class ModernizerService:
             managed_plugin_changes=managed_plugin_changes,
             configuration_snapshot=old.configuration_snapshot,
         )
-        return self._runner.run(
+        result = self._runner.run(
             new,
             path,
             [OperationStep(step, self._operations) for step in remaining],
@@ -459,6 +463,12 @@ class ModernizerService:
             ),
             reporter,
         )
+        return self._collect_external_http(result)
+
+    def _collect_external_http(self, manifest: RunManifest) -> RunManifest:
+        if self._external_http is not None:
+            manifest.external_http_reports = self._external_http.collect(manifest)
+        return manifest
 
     def _configured_managed_plugins(self) -> list[ManagedPlugin]:
         return [
