@@ -209,6 +209,7 @@ def test_success_marks_pending_operation_complete() -> None:
     ]
     operation(wordpress).execute("pending_search_replace", context)
     assert manifest.pending_operations[0].completed is True
+    assert manifest.recovery_data["site"]["external_http_previous_host"] == "boletin.bireme.org"
 
 
 def test_native_dry_run_validates_without_completing_pending_operation() -> None:

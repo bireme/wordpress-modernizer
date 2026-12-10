@@ -17,6 +17,7 @@ from .enums import (
     StepStatus,
 )
 from .errors import UnsafeOperationError
+from .external_http import HttpReportResult
 from .modernization import ModernizationRoute, RuntimeSelection
 from .widgets import WidgetSnapshot
 
@@ -229,3 +230,4 @@ class RunManifest:
     managed_plugin_results: List[ManagedPluginResult] = field(default_factory=list)
     managed_plugin_changes: Optional[ManagedPluginChanges] = None
     configuration_snapshot: Optional[Dict[str, object]] = None
+    external_http_reports: List[HttpReportResult] = field(default_factory=list)

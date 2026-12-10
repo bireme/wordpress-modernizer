@@ -187,6 +187,15 @@ def emit_run_summary(manifest: RunManifest, log_path: str, operation: str | None
     click.echo(f"Run ID: {manifest.run_id}")
     click.echo(f"Installation: {manifest.installation_id}")
     click.echo(f"Status: {manifest.status.value}")
+    for result in manifest.external_http_reports:
+        if result.status == "completed":
+            click.echo(
+                f"External HTTP ({result.installation}): {result.unique_urls} unique URLs, "
+                f"{result.occurrences} occurrences"
+            )
+            click.echo(f"  {result.path}")
+        else:
+            click.echo(f"External HTTP ({result.installation}): {result.status} ({result.reason})")
     if manifest.health_after is not None:
         click.echo(f"Health: {manifest.health_after.value}")
     click.echo(f"Log: {log_path}")

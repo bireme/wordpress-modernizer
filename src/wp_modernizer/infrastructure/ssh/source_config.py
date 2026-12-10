@@ -6,7 +6,7 @@ from wp_modernizer.domain.errors import WordPressUnavailableError
 from wp_modernizer.domain.models import SourceDatabaseConfiguration
 
 _DEFINE_PREFIX = re.compile(
-    r"\bdefine\s*\(\s*(?P<quote>['\"])(?P<name>DB_NAME|DB_HOST|DB_USER|DB_PASSWORD)"
+    r"\bdefine\s*\(\s*(?P<quote>['\"])(?P<name>DB_NAME|DB_HOST|DB_USER|DB_PASSWORD|WP_HOME|WP_SITEURL|WP_CONTENT_URL)"
     r"(?P=quote)\s*,",
     re.IGNORECASE,
 )
@@ -36,6 +36,16 @@ def parse_source_config(content: str) -> SourceDatabaseConfiguration:
         raise WordPressUnavailableError("table_prefix remoto é ausente ou inseguro")
     return SourceDatabaseConfiguration(
         database_name, database_host, database_user, database_password, table_prefix
+    )
+
+
+def literal_site_urls(content: str) -> tuple[str, ...]:
+    clean = _strip_php_comments(content)
+    names = {match.group("name").upper() for match in _DEFINE_PREFIX.finditer(clean)}
+    return tuple(
+        _one_define_literal(clean, name)
+        for name in ("WP_HOME", "WP_SITEURL", "WP_CONTENT_URL")
+        if name in names
     )
 
 

@@ -37,6 +37,7 @@ from wp_modernizer.domain.errors import (
     UnsafeOperationError,
     WordPressUnavailableError,
 )
+from wp_modernizer.domain.external_http import hostname
 from wp_modernizer.domain.models import (
     PlannedStep,
     SourceDatabaseConfiguration,
@@ -961,9 +962,10 @@ class RuntimeOperations:
 
         manifest = context.get("manifest")
         if manifest is not None and not dry_run:
-            manifest.recovery_data.setdefault(installation_id, {})[
-                "pending_search_replace_completed"
-            ] = "true"
+            state = manifest.recovery_data.setdefault(installation_id, {})
+            state["pending_search_replace_completed"] = "true"
+            if not state.get("source_url") and (previous_host := hostname(old_url)):
+                state.setdefault("external_http_previous_host", previous_host)
             affected = {
                 step.installation_id
                 for step in manifest.planned_steps
