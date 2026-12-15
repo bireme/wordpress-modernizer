@@ -46,6 +46,7 @@ from wp_modernizer.observability.logging import (
     StructuredProgressReporter,
     active_execution_logger,
     create_execution_log,
+    find_run_log,
 )
 from wp_modernizer.pipeline.progress import NullProgressReporter
 
@@ -53,7 +54,9 @@ from .output import (
     CompositeProgressReporter,
     TerminalProgressReporter,
     emit_diagnosis,
+    emit_run_status,
     emit_run_summary,
+    run_status_payload,
 )
 
 
@@ -143,6 +146,7 @@ class Context:
         config = load_config(config_path)
         self.service = build_service(config)
         self.config = config
+        self.config_path = config_path
         self.dry_run = dry_run
 
 
@@ -349,7 +353,45 @@ for _operation in (Operation.MIGRATE, Operation.UPDATE, Operation.PIPELINE):
 
 @cli.command()
 @click.argument("installation_id")
-@click.option("--run-id", required=True)
+@click.option(
+    "--all", "show_all", is_flag=True, help="Lista todas as execuções, não só as 10 últimas."
+)
+@click.option("--json", "as_json", is_flag=True, help="Emite JSON legível por máquina.")
+@click.pass_obj
+def status(context: Context, installation_id: str, show_all: bool, as_json: bool) -> None:
+    """Mostra as execuções da instalação e se a mais recente pode ser retomada.
+
+    Somente leitura: lê o diretório de estado e os logs, sem acessar a instalação.
+    """
+    try:
+        report = context.service.run_status(installation_id, limit=None if show_all else 10)
+    except ModernizerError as exc:
+        raise click.ClickException(str(exc)) from exc
+    logs = {
+        summary.run_id: find_run_log(
+            context.config.state_directory, installation_id, summary.run_id
+        )
+        for summary in ((report.latest,) if report.latest else ())
+    }
+    if as_json:
+        click.echo(json.dumps(run_status_payload(report, logs), indent=2, sort_keys=True))
+        return
+    emit_run_status(
+        report,
+        logs,
+        state_directory=context.config.state_directory,
+        config_path=context.config_path,
+    )
+
+
+@cli.command()
+@click.argument("installation_id")
+@click.option("--run-id", help="Execução preservada a retomar.")
+@click.option(
+    "--last",
+    is_flag=True,
+    help="Retoma a execução real mais recente da instalação, se ela puder ser retomada.",
+)
 @click.option("--dry-run", "command_dry_run", is_flag=True)
 @click.option(
     "--restore-widgets",
@@ -361,12 +403,22 @@ for _operation in (Operation.MIGRATE, Operation.UPDATE, Operation.PIPELINE):
 def resume(
     context: Context,
     installation_id: str,
-    run_id: str,
+    run_id: str | None,
+    last: bool,
     command_dry_run: bool,
     restore_widgets: bool,
     as_json: bool,
 ) -> None:
     """Continua uma execução preservada após verificar o estado da intervenção manual."""
+    if bool(run_id) == last:
+        raise click.UsageError("Informe --run-id <id> ou --last (apenas um dos dois).")
+    if run_id is None:
+        try:
+            run_id = context.service.latest_resumable_run_id(installation_id)
+        except ModernizerError as exc:
+            raise click.ClickException(str(exc)) from exc
+        if not as_json:
+            click.echo(f"Resuming latest run: {run_id}")
     execution_log = create_execution_log(
         context.config.state_directory, Operation.RESUME.value, installation_id, run_id=run_id
     )
@@ -393,6 +445,8 @@ def resume(
             click.echo(json.dumps(payload, indent=2, sort_keys=True))
         else:
             emit_run_summary(report, str(execution_log.path), "resume")
+        if report.status is RunStatus.UPDATE_FAILED_PRESERVED:
+            raise click.exceptions.Exit(2)
     except ModernizerError as exc:
         execution_log.structured.event("run_failed", reason=str(exc))
         detail = str(exc)

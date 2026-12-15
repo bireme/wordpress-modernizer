@@ -39,7 +39,10 @@ from wp_modernizer.domain.models import (
     MigrationPlan,
     PendingOperation,
     PlannedStep,
+    ResumeAssessment,
     RunManifest,
+    RunStatusReport,
+    RunSummary,
 )
 from wp_modernizer.domain.path_parser import InstallationPathParser
 from wp_modernizer.domain.planning import MigrationPlanner
@@ -354,6 +357,115 @@ class ModernizerService:
             reporter,
         )
         return self._collect_external_http(result)
+
+    def run_status(self, installation_id: str, *, limit: int | None = 10) -> RunStatusReport:
+        """Summarize the stored runs of an installation without touching the installation.
+
+        Runs are listed newest first. The detailed run is the newest real (non dry-run) run,
+        or the newest run when only dry-runs exist.
+        """
+        self._installation(installation_id)
+        summaries = [
+            self._run_summary(installation_id, run_id) for run_id in self._run_ids(installation_id)
+        ]
+        summaries.sort(key=lambda item: item.started_at or "", reverse=True)
+        latest = self._latest_real(summaries)
+        assessment = self.assess_resume(installation_id, latest.run_id) if latest else None
+        shown = summaries if limit is None else summaries[:limit]
+        return RunStatusReport(installation_id, tuple(shown), len(summaries), latest, assessment)
+
+    def latest_resumable_run_id(self, installation_id: str) -> str:
+        """Return the newest real run when ``resume`` may continue it.
+
+        The newest run is chosen even when an older one is also preserved, so a later run is
+        never skipped. Dry-runs are ignored because ``resume --dry-run`` creates them.
+        """
+        report = self.run_status(installation_id, limit=None)
+        if report.latest is None or report.resume is None:
+            raise ResumeConsistencyError(
+                f"Nenhuma execução real registrada para {installation_id}; nada a retomar"
+            )
+        if not report.resume.resumable:
+            raise ResumeConsistencyError(
+                f"A execução mais recente ({report.latest.run_id}) não pode ser retomada: "
+                f"{report.resume.reason}"
+            )
+        return report.latest.run_id
+
+    def assess_resume(self, installation_id: str, run_id: str) -> ResumeAssessment:
+        """Apply the checks of ``resume`` that only need stored state."""
+        try:
+            old = self._state.load_manifest(installation_id, run_id)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return ResumeAssessment(run_id, False, f"manifesto ilegível ({type(exc).__name__})")
+        if old.dry_run:
+            return ResumeAssessment(run_id, False, "execução de simulação (dry-run)")
+        if old.status is RunStatus.EXECUTED:
+            return ResumeAssessment(run_id, False, "execução concluída")
+        if old.status not in {
+            RunStatus.UPDATE_FAILED_PRESERVED,
+            RunStatus.PAUSED_FOR_MANUAL_REPAIR,
+            RunStatus.RUNNING,
+        }:
+            return ResumeAssessment(run_id, False, f"status {old.status.value}")
+        try:
+            self._safe_resume_plan(old)
+            self._assert_resume_configuration_consistent(old)
+        except ResumeConsistencyError as exc:
+            return ResumeAssessment(run_id, False, str(exc))
+        if old.status is RunStatus.RUNNING:
+            return ResumeAssessment(
+                run_id,
+                True,
+                "interrompida sem desfecho registrado; confirme no log que nenhum processo "
+                "continua em execução antes de retomar",
+            )
+        return ResumeAssessment(
+            run_id,
+            True,
+            "estado preservado; o resume ainda confere a configuração e o fingerprint dos arquivos",
+        )
+
+    def _run_ids(self, installation_id: str) -> list[str]:
+        try:
+            return list(self._state.list_run_ids(installation_id))
+        except OSError as exc:
+            raise ResumeConsistencyError(
+                f"Não foi possível listar as execuções de {installation_id}: {exc}"
+            ) from exc
+
+    def _run_summary(self, installation_id: str, run_id: str) -> RunSummary:
+        try:
+            manifest = self._state.load_manifest(installation_id, run_id)
+        except (OSError, ValueError, KeyError, TypeError):
+            return RunSummary(run_id, readable=False)
+        failure = next(
+            (
+                step.message
+                for step in reversed(manifest.steps)
+                if step.name == manifest.failed_step
+            ),
+            None,
+        )
+        return RunSummary(
+            run_id,
+            operation=manifest.operation.value,
+            status=manifest.status.value,
+            started_at=manifest.started_at,
+            finished_at=manifest.finished_at,
+            dry_run=manifest.dry_run,
+            failed_step=manifest.failed_step,
+            failure_message=failure,
+            resumed_from_run_id=manifest.resumed_from_run_id,
+        )
+
+    @staticmethod
+    def _latest_real(summaries: list[RunSummary]) -> RunSummary | None:
+        readable = [item for item in summaries if item.readable]
+        real = [item for item in readable if not item.dry_run]
+        if real:
+            return real[0]
+        return readable[0] if readable else None
 
     def resume(
         self,

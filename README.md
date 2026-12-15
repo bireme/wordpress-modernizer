@@ -414,6 +414,7 @@ wp-modernizer --config config.yaml pipeline example-site
 | `migrate`   | Prepara arquivos e banco da cópia de TESTE         |           Sim |
 | `update`    | Executa as etapas de atualização da cópia de TESTE |           Sim |
 | `pipeline`  | Executa migração + atualização                     |           Sim |
+| `status`    | Mostra execuções e se a última pode ser retomada   |           Não |
 | `resume`    | Retoma uma execução interrompida                   |           Sim |
 
 Todos os comandos aceitam saída JSON quando aplicável:
@@ -778,12 +779,25 @@ O estado externo registra informações como:
 * diferenças relevantes;
 * fingerprint da instalação.
 
-Após investigar e corrigir a causa externa, use o ID do manifesto preservado (substitua
-o valor entre aspas) para tentar a retomada:
+Para ver as execuções registradas, a etapa que falhou, o motivo, o log e se a última
+execução pode ser retomada, use `status`. Ele só lê o diretório de estado e os logs; não
+acessa a instalação nem calcula o fingerprint:
 
 ```bash
+wp-modernizer --config config.yaml status example-site
+```
+
+Após investigar e corrigir a causa externa, retome a execução real mais recente com
+`--last`, ou indique o ID do manifesto preservado (substitua o valor entre aspas):
+
+```bash
+wp-modernizer --config config.yaml resume example-site --last
 wp-modernizer --config config.yaml resume example-site --run-id "<run-id>"
 ```
+
+`--last` escolhe sempre a execução real mais recente (simulações são ignoradas) e recusa
+quando ela não pode ser retomada, por exemplo se já foi concluída. Ele nunca volta a uma
+execução preservada mais antiga.
 
 O `resume` não continua cegamente.
 
@@ -814,11 +828,12 @@ alterações manuais em uma execução preservada.
 
 ## Códigos de saída
 
-Uma conclusão normal retorna `0`. Para `migrate`, `update` e `pipeline`, o CLI retorna
-explicitamente `2` quando o service **devolve** um manifesto `UPDATE_FAILED_PRESERVED`.
+Uma conclusão normal retorna `0`. Para `migrate`, `update`, `pipeline` e `resume`, o CLI
+retorna explicitamente `2` quando o service **devolve** um manifesto `UPDATE_FAILED_PRESERVED`.
 Exceções propagadas seguem o tratamento de erros do CLI; não há um código próprio
-contratado para cada tipo de falha. `resume` atualmente não aplica a conversão explícita
-para `2`: verifique também o status do manifesto/JSON. Nenhum código autoriza apagar a cópia.
+contratado para cada tipo de falha. Erros de uso (por exemplo, `resume` sem `--run-id` nem
+`--last`) também retornam `2`, como em todo o CLI. `status` retorna `0` sempre que consegue
+ler o estado. Nenhum código autoriza apagar a cópia.
 
 ---
 
@@ -1127,7 +1142,8 @@ tente resume (ou inicie nova execução se houver divergência)
 ```
 
 ```bash
-wp-modernizer --config config.yaml resume example-site --run-id "<run-id>"
+wp-modernizer --config config.yaml status example-site
+wp-modernizer --config config.yaml resume example-site --last
 ```
 
 ---

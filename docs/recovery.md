@@ -25,10 +25,21 @@ Editar arquivos da instalação pode alterar o fingerprint e **bloqueia** a reto
 há divergência. Não há opção para aceitar um fingerprint novo; uma nova execução pode ser necessária.
 
 ```bash
+wp-modernizer --config config.yaml status example-site
+wp-modernizer --config config.yaml resume example-site --last
 wp-modernizer --config config.yaml resume example-site --run-id "<run-id>"
 ```
 
-Substitua o valor entre aspas pelo ID preservado. `resume` cria outro run, mantendo
+`status` lista as execuções da instalação (as 10 mais recentes; `--all` mostra todas) e detalha
+a execução real mais recente: status, etapa que falhou, motivo redigido, log e se ela pode ser
+retomada. A avaliação usa as mesmas regras do `resume` que dependem só do estado gravado
+(manifesto completo e configuração crítica igual); o fingerprint dos arquivos continua sendo
+conferido apenas pelo `resume`. Uma execução `RUNNING` sem desfecho registrado aparece como
+retomável com alerta: confirme no log que nenhum processo continua em execução.
+
+`--last` retoma a execução real mais recente e recusa se ela não puder ser retomada; ele não
+volta a uma execução preservada mais antiga. Para retomar outra execução, informe o ID com
+`--run-id` (substitua o valor entre aspas pelo ID preservado). `resume` cria outro run, mantendo
 `original_run_id` e `resumed_from_run_id`, e repete a partir da primeira etapa não concluída.
 Resultados apenas `PLANNED`/`VALIDATED` de um dry-run não contam como execução concluída.
 

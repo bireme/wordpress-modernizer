@@ -65,6 +65,42 @@ def create_execution_log(
     return ExecutionLog(path, StructuredLogger(redactor or Redactor(), logger), logger, handler)
 
 
+def find_run_log(
+    state_directory: Path, installation_id: str, run_id: str, *, max_lines: int = 500
+) -> Optional[Path]:
+    """Return the execution log whose ``run_started`` event names ``run_id``.
+
+    The log of a new run is created before its run ID exists, so the file name cannot be
+    used. Only logs of the installation are read, newest first, and only their first lines.
+    """
+    log_directory = state_directory / "logs"
+    marker = f"_{_safe_filename(installation_id)}"
+    try:
+        candidates = sorted(
+            (path for path in log_directory.glob("*.log") if marker in path.stem),
+            reverse=True,
+        )
+    except OSError:
+        return None
+    for path in candidates:
+        try:
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                for index, line in enumerate(handle):
+                    if index >= max_lines:
+                        break
+                    if '"run_started"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if event.get("event") == "run_started" and event.get("run_id") == run_id:
+                        return path
+        except OSError:
+            continue
+    return None
+
+
 def _safe_filename(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("._") or "unknown"
 

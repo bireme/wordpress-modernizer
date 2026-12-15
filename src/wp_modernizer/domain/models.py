@@ -234,3 +234,39 @@ class RunManifest:
     # Health regressions accepted as transient by the plan (step, installation_id, before,
     # after, fatal). They must be resolved before the final step of the run completes.
     tolerated_health_regressions: List[Dict[str, str]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    """What ``status`` shows about one stored run. ``readable`` is False when the manifest
+    could not be loaded; the other fields are then empty."""
+
+    run_id: str
+    readable: bool = True
+    operation: Optional[str] = None
+    status: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    dry_run: Optional[bool] = None
+    failed_step: Optional[str] = None
+    failure_message: Optional[str] = None
+    resumed_from_run_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ResumeAssessment:
+    """Whether ``resume`` would accept a run, judged only from stored state. The file
+    fingerprint of the destination is still checked by ``resume`` itself."""
+
+    run_id: str
+    resumable: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class RunStatusReport:
+    installation_id: str
+    runs: Tuple[RunSummary, ...]
+    total_runs: int
+    latest: Optional[RunSummary]
+    resume: Optional[ResumeAssessment]

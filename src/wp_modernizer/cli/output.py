@@ -1,11 +1,19 @@
 from __future__ import annotations
 
-from typing import Iterable, cast
+import shlex
+from pathlib import Path
+from typing import Iterable, Mapping, Optional, cast
 
 import click
 
 from wp_modernizer.domain.enums import Capability, HealthStatus, RunStatus, StepStatus
-from wp_modernizer.domain.models import CapabilityReport, RunManifest, StepResult
+from wp_modernizer.domain.models import (
+    CapabilityReport,
+    RunManifest,
+    RunStatusReport,
+    RunSummary,
+    StepResult,
+)
 from wp_modernizer.pipeline.progress import ProgressReporter
 from wp_modernizer.security.redaction import Redactor
 
@@ -211,6 +219,127 @@ def emit_run_summary(manifest: RunManifest, log_path: str, operation: str | None
                 f"Resolved transient conflict: {item['step']} ({item['before']} → {item['after']})"
             )
     click.echo(f"Log: {log_path}")
+
+
+def run_status_payload(
+    report: RunStatusReport, logs: Mapping[str, Optional[Path]]
+) -> dict[str, object]:
+    """JSON form of ``status``. Failure messages are redacted like the terminal output."""
+
+    def summary(item: RunSummary) -> dict[str, object]:
+        return {
+            "run_id": item.run_id,
+            "readable": item.readable,
+            "operation": item.operation,
+            "status": item.status,
+            "started_at": item.started_at,
+            "finished_at": item.finished_at,
+            "dry_run": item.dry_run,
+            "failed_step": item.failed_step,
+            "reason": _redacted_reason(item.failure_message),
+            "resumed_from_run_id": item.resumed_from_run_id,
+        }
+
+    latest = report.latest
+    return {
+        "installation": report.installation_id,
+        "total_runs": report.total_runs,
+        "runs": [summary(item) for item in report.runs],
+        "latest": (
+            {**summary(latest), "log_path": _log_text(logs.get(latest.run_id), None)}
+            if latest
+            else None
+        ),
+        "resume": (
+            {
+                "run_id": report.resume.run_id,
+                "resumable": report.resume.resumable,
+                "reason": Redactor().redact(report.resume.reason),
+            }
+            if report.resume
+            else None
+        ),
+    }
+
+
+def emit_run_status(
+    report: RunStatusReport,
+    logs: Mapping[str, Optional[Path]],
+    *,
+    state_directory: Path,
+    config_path: Path,
+) -> None:
+    click.echo(f"Installation: {report.installation_id}")
+    click.echo(f"State: {state_directory / report.installation_id / 'runs'}")
+    click.echo()
+    if not report.runs:
+        click.echo("No runs recorded.")
+        return
+    header = ("RUN ID", "OPERATION", "STATUS", "STARTED", "FAILED STEP")
+    rows = [
+        (
+            item.run_id,
+            item.operation or "-",
+            (item.status or "-") + (" (dry-run)" if item.dry_run else "")
+            if item.readable
+            else "unreadable manifest",
+            _format_started(item.started_at),
+            item.failed_step or "-",
+        )
+        for item in report.runs
+    ]
+    widths = [max(len(row[index]) for row in (header, *rows)) for index in range(len(header))]
+    for row in (header, *rows):
+        click.echo(
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        )
+    if report.total_runs > len(report.runs):
+        click.echo(f"... {report.total_runs - len(report.runs)} older runs (use --all)")
+
+    latest = report.latest
+    if latest is None:
+        return
+    click.echo()
+    click.echo(f"Latest run: {latest.run_id}")
+    status = latest.status or "-"
+    if latest.failed_step:
+        status += f" (stopped at {latest.failed_step})"
+    click.echo(f"  Status: {status}")
+    reason = _redacted_reason(latest.failure_message)
+    if reason:
+        click.echo(f"  Reason: {reason}")
+    if latest.resumed_from_run_id:
+        click.echo(f"  Resumed from: {latest.resumed_from_run_id}")
+    click.echo(f"  Log: {_log_text(logs.get(latest.run_id), 'not found')}")
+    if report.resume is not None:
+        answer = "yes" if report.resume.resumable else "no"
+        click.echo(f"  Resumable: {answer} ({Redactor().redact(report.resume.reason)})")
+        if report.resume.resumable:
+            command = shlex.join(
+                [
+                    "wp-modernizer",
+                    "--config",
+                    str(config_path),
+                    "resume",
+                    report.installation_id,
+                    "--last",
+                ]
+            )
+            click.echo(f"  Next: {command}")
+
+
+def _redacted_reason(message: Optional[str]) -> Optional[str]:
+    return Redactor().redact(_short_reason(message)) if message else None
+
+
+def _log_text(path: Optional[Path], missing: Optional[str]) -> Optional[str]:
+    return str(path) if path is not None else missing
+
+
+def _format_started(value: Optional[str]) -> str:
+    if not value:
+        return "-"
+    return value.replace("T", " ")[:19]
 
 
 def _short_reason(reason: str, limit: int = 180) -> str:

@@ -219,3 +219,16 @@ def test_migration_plan_round_trip_preserves_step_metadata(tmp_path: Path) -> No
         Path("*.sql"),
         Path(".wp-modernizer"),
     )
+
+
+def test_list_run_ids_returns_only_runs_with_manifest(tmp_path: Path) -> None:
+    store = JsonStateStore(tmp_path)
+    assert store.list_run_ids("site") == []
+    for run_id in ("run-b", "run-a"):
+        store.create_run(
+            RunManifest(run_id, "site", Operation.UPDATE, RunStatus.RUNNING, "now", False)
+        )
+    (tmp_path / "site" / "runs" / "incomplete").mkdir()
+
+    assert store.list_run_ids("site") == ["run-a", "run-b"]
+    assert store.list_run_ids("other") == []

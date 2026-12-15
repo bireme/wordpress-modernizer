@@ -71,6 +71,7 @@ registra como o guia oficial de atualização e a matriz de compatibilidade do W
   arquivos e banco de dados.
 - `update` executa etapas independentes com pontos de controle.
 - `pipeline` concatena migração e atualização e é o fluxo operacional normal.
+- `status` lista as execuções e diz se a mais recente pode ser retomada, sem acessar a instalação.
 - `resume` carrega uma execução, compara a impressão digital da instalação e só prossegue se ela
   for consistente.
 
@@ -204,7 +205,7 @@ para as proteções da migração.
 `--config` e `--dry-run` podem preceder o subcomando. Todos os subcomandos aceitam `--json`.
 `migrate`, `update` e `pipeline` aceitam também `--dry-run`, `--replace-existing` e
 `--restore-widgets`; `--replace-existing` só afeta a migração, e `--restore-widgets` só
-atua na validação de widgets da atualização. `resume` exige `--run-id`, aceita
+atua na validação de widgets da atualização. `resume` exige `--run-id` ou `--last` (apenas um dos dois), aceita
 `--dry-run`/`--restore-widgets` e reutiliza a autorização original de substituição,
 sem aceitar `--replace-existing` novamente. Veja [códigos de saída](../README.md#códigos-de-saída).
 
