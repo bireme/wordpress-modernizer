@@ -231,3 +231,6 @@ class RunManifest:
     managed_plugin_changes: Optional[ManagedPluginChanges] = None
     configuration_snapshot: Optional[Dict[str, object]] = None
     external_http_reports: List[HttpReportResult] = field(default_factory=list)
+    # Health regressions accepted as transient by the plan (step, installation_id, before,
+    # after, fatal). They must be resolved before the final step of the run completes.
+    tolerated_health_regressions: List[Dict[str, str]] = field(default_factory=list)

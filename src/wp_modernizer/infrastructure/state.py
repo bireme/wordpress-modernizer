@@ -159,6 +159,9 @@ class JsonStateStore:
                 raw.get("managed_plugin_changes")
             ),
             configuration_snapshot=raw.get("configuration_snapshot"),
+            tolerated_health_regressions=[
+                dict(item) for item in raw.get("tolerated_health_regressions", [])
+            ],
         )
 
     @classmethod

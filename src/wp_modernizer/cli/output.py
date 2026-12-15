@@ -100,6 +100,10 @@ class TerminalProgressReporter:
             StepStatus.FAILED: "FAILED",
             StepStatus.SKIPPED: "SKIPPED",
         }.get(result.status, result.status.value)
+        if result.status is not StepStatus.FAILED and result.metrics.get(
+            "health_regression_tolerated"
+        ):
+            status += " (warning: plugin/theme conflict tolerated until final validation)"
         click.echo(f" {status}")
         self._step_open = False
 
@@ -155,6 +159,9 @@ def emit_run_summary(manifest: RunManifest, log_path: str, operation: str | None
             click.echo()
             reason = Redactor().redact(_short_reason(failed_step.message))
             click.echo(f"Reason: {reason}")
+        if manifest.fatal_errors:
+            fatal = Redactor().redact(_short_reason(manifest.fatal_errors[0]))
+            click.echo(f"Fatal: {fatal}")
         click.echo()
         click.echo("See complete log:")
         click.echo(f"  {log_path}")
@@ -198,6 +205,11 @@ def emit_run_summary(manifest: RunManifest, log_path: str, operation: str | None
             click.echo(f"External HTTP ({result.installation}): {result.status} ({result.reason})")
     if manifest.health_after is not None:
         click.echo(f"Health: {manifest.health_after.value}")
+    if not manifest.dry_run:
+        for item in manifest.tolerated_health_regressions:
+            click.echo(
+                f"Resolved transient conflict: {item['step']} ({item['before']} → {item['after']})"
+            )
     click.echo(f"Log: {log_path}")
 
 
