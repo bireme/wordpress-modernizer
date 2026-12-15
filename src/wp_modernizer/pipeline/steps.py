@@ -124,6 +124,21 @@ def planned_update_step(name: str, installation_id: str) -> PlannedStep:
         installation_id=installation_id,
         capability=capability,
         dry_run_requirements=requirements,
+        allowed_health_regressions=(
+            TRANSIENT_EXTENSION_CONFLICT if _updates_core(name) else frozenset()
+        ),
+    )
+
+
+# Core updates run with --skip-plugins --skip-themes and validate the reduced bootstrap.
+# A plugin or theme that only breaks the full bootstrap may be fixed by the later
+# extension updates, so the runner tolerates that state until the final step.
+TRANSIENT_EXTENSION_CONFLICT = frozenset({HealthStatus.PLUGIN_OR_THEME_CONFLICT})
+
+
+def _updates_core(name: str) -> bool:
+    return name in {"core_update", "core_database_update"} or name.startswith(
+        "wordpress_checkpoint_"
     )
 
 

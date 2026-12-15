@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -140,6 +141,39 @@ def test_state_round_trip_and_layout(tmp_path: Path) -> None:
     assert (tmp_path / "site" / "runs" / "run-id" / "checkpoints").is_dir()
 
 
+def test_tolerated_health_regressions_round_trip(tmp_path: Path) -> None:
+    store = JsonStateStore(tmp_path)
+    manifest = RunManifest("run-id", "site", Operation.UPDATE, RunStatus.RUNNING, "now", False)
+    manifest.tolerated_health_regressions = [
+        {
+            "step": "wordpress_checkpoint_6.8",
+            "installation_id": "site",
+            "before": "HEALTHY",
+            "after": "PLUGIN_OR_THEME_CONFLICT",
+            "fatal": "PHP Fatal error: example",
+        }
+    ]
+    store.create_run(manifest)
+
+    loaded = store.load_manifest("site", "run-id")
+
+    assert loaded.tolerated_health_regressions == manifest.tolerated_health_regressions
+
+
+def test_manifest_without_tolerated_health_regressions_still_loads(tmp_path: Path) -> None:
+    store = JsonStateStore(tmp_path)
+    manifest = RunManifest("run-id", "site", Operation.UPDATE, RunStatus.RUNNING, "now", False)
+    store.create_run(manifest)
+    path = tmp_path / "site" / "runs" / "run-id" / "manifest.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    del raw["tolerated_health_regressions"]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    loaded = store.load_manifest("site", "run-id")
+
+    assert loaded.tolerated_health_regressions == []
+
+
 def test_migration_plan_round_trip_preserves_step_metadata(tmp_path: Path) -> None:
     parser = InstallationPathParser([Path("/home/apps")])
     parent = parser.parse("/home/apps/example.org/wp-test/htdocs", "parent", Environment.TEST)
@@ -185,3 +219,16 @@ def test_migration_plan_round_trip_preserves_step_metadata(tmp_path: Path) -> No
         Path("*.sql"),
         Path(".wp-modernizer"),
     )
+
+
+def test_list_run_ids_returns_only_runs_with_manifest(tmp_path: Path) -> None:
+    store = JsonStateStore(tmp_path)
+    assert store.list_run_ids("site") == []
+    for run_id in ("run-b", "run-a"):
+        store.create_run(
+            RunManifest(run_id, "site", Operation.UPDATE, RunStatus.RUNNING, "now", False)
+        )
+    (tmp_path / "site" / "runs" / "incomplete").mkdir()
+
+    assert store.list_run_ids("site") == ["run-a", "run-b"]
+    assert store.list_run_ids("other") == []

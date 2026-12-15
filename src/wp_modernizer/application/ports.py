@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Protocol, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple
 
 from wp_modernizer.domain.enums import Capability
 from wp_modernizer.domain.models import (
@@ -204,6 +204,8 @@ class StateStore(Protocol):
     def save_manifest(self, manifest: RunManifest) -> None: ...
 
     def load_manifest(self, installation_id: str, run_id: str) -> RunManifest: ...
+
+    def list_run_ids(self, installation_id: str) -> List[str]: ...
 
     def save_checkpoint(
         self, installation_id: str, run_id: str, step: StepResult, health: CapabilityReport

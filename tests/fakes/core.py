@@ -129,6 +129,11 @@ class FakeStateStore:
     def load_manifest(self, installation_id: str, run_id: str) -> RunManifest:
         return self.manifests[(installation_id, run_id)]
 
+    def list_run_ids(self, installation_id: str) -> List[str]:
+        return sorted(
+            run for installation, run in self.manifests if installation == installation_id
+        )
+
     def save_checkpoint(
         self, installation_id: str, run_id: str, step: StepResult, report: CapabilityReport
     ) -> None:

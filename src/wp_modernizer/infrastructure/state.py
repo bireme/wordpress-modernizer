@@ -4,7 +4,7 @@ import json
 from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 from uuid import uuid4
 
 from wp_modernizer.domain.enums import (
@@ -81,6 +81,16 @@ class JsonStateStore:
         path = self._run_dir(manifest.installation_id, manifest.run_id) / "manifest.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         self._atomic_json(path, self._serialize(manifest))
+
+    def list_run_ids(self, installation_id: str) -> List[str]:
+        """Return the run IDs that have a manifest, without reading the manifests."""
+        runs = self._root / installation_id / "runs"
+        try:
+            return sorted(
+                entry.name for entry in runs.iterdir() if (entry / "manifest.json").is_file()
+            )
+        except (FileNotFoundError, NotADirectoryError):
+            return []
 
     def load_manifest(self, installation_id: str, run_id: str) -> RunManifest:
         raw = json.loads((self._run_dir(installation_id, run_id) / "manifest.json").read_text())
@@ -159,6 +169,9 @@ class JsonStateStore:
                 raw.get("managed_plugin_changes")
             ),
             configuration_snapshot=raw.get("configuration_snapshot"),
+            tolerated_health_regressions=[
+                dict(item) for item in raw.get("tolerated_health_regressions", [])
+            ],
         )
 
     @classmethod

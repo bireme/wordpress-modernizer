@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,11 @@ from tests.fakes.core import (
 from wp_modernizer.application.service import ModernizerService
 from wp_modernizer.config.models import ApplicationConfig, ManagedPluginConfig
 from wp_modernizer.domain.enums import HealthStatus, ManagedPluginStatus, Operation, RunStatus
-from wp_modernizer.domain.errors import ResumeConsistencyError, StateStoreUnavailableError
+from wp_modernizer.domain.errors import (
+    ConfigurationError,
+    ResumeConsistencyError,
+    StateStoreUnavailableError,
+)
 from wp_modernizer.domain.models import PlannedStep, RunManifest
 
 
@@ -299,6 +304,27 @@ def test_interrupted_operation_resumes_the_same_original_plan(
     assert operations.contexts[0]["restore_widgets"] is True
 
 
+def test_resume_keeps_tolerated_health_regressions_pending() -> None:
+    state = FakeStateStore()
+    operations = FakeOperations(fail_at="core_update")
+    app = service(operations=operations, state=state)
+    old = app.execute(Operation.UPDATE, "parent", dry_run=False)
+    tolerated = {
+        "step": "wordpress_checkpoint_6.8",
+        "installation_id": "parent",
+        "before": "HEALTHY",
+        "after": "PLUGIN_OR_THEME_CONFLICT",
+        "fatal": "",
+    }
+    old.tolerated_health_regressions = [tolerated]
+    operations.fail_at = None
+
+    resumed = app.resume("parent", old.run_id, dry_run=True)
+
+    assert resumed.tolerated_health_regressions == [tolerated]
+    assert resumed.tolerated_health_regressions is not old.tolerated_health_regressions
+
+
 def test_resume_does_not_reuse_previous_widget_restore_authorization() -> None:
     state = FakeStateStore()
     operations = FakeOperations(fail_at="core_update")
@@ -464,3 +490,147 @@ def test_multisite_steps_are_only_planned_in_dry_run() -> None:
     for step in result.steps:
         if step.name in {"plan_multisite_domain", "correct_multisite_domain"}:
             assert step.status.value == "PLANNED" and not step.changed
+
+
+def _preserved_run(state: FakeStateStore) -> RunManifest:
+    app = service(operations=FakeOperations(fail_at="core_update"), state=state)
+    preserved = app.execute(Operation.UPDATE, "parent", dry_run=False)
+    assert preserved.status is RunStatus.UPDATE_FAILED_PRESERVED
+    return preserved
+
+
+def _store_copy(state: FakeStateStore, manifest: RunManifest, **changes) -> RunManifest:
+    copy = replace(manifest, **changes)
+    state.save_manifest(copy)
+    return copy
+
+
+def test_run_status_lists_newest_first_and_assesses_latest_real_run() -> None:
+    state = FakeStateStore()
+    preserved = _preserved_run(state)
+    _store_copy(
+        state,
+        preserved,
+        run_id="run-0",
+        status=RunStatus.EXECUTED,
+        started_at="2025-12-01T00:00:00+00:00",
+        failed_step=None,
+    )
+    _store_copy(
+        state,
+        preserved,
+        run_id="run-dry",
+        dry_run=True,
+        status=RunStatus.PLANNED,
+        started_at="2026-02-01T00:00:00+00:00",
+    )
+
+    report = service(state=state).run_status("parent")
+
+    assert [item.run_id for item in report.runs] == ["run-dry", "run-1", "run-0"]
+    assert report.total_runs == 3
+    assert report.latest is not None and report.latest.run_id == "run-1"
+    assert report.latest.failed_step == "core_update"
+    assert report.latest.failure_message
+    assert report.resume is not None and report.resume.resumable is True
+    assert service(state=state).latest_resumable_run_id("parent") == "run-1"
+
+
+def test_run_status_limit_keeps_total_count() -> None:
+    state = FakeStateStore()
+    preserved = _preserved_run(state)
+    for index in range(3):
+        _store_copy(state, preserved, run_id=f"old-{index}", started_at=f"2025-0{index + 1}-01")
+
+    report = service(state=state).run_status("parent", limit=2)
+
+    assert len(report.runs) == 2
+    assert report.total_runs == 4
+
+
+def test_run_status_without_runs_has_nothing_to_resume() -> None:
+    app = service()
+
+    report = app.run_status("parent")
+
+    assert report.runs == () and report.latest is None and report.resume is None
+    with pytest.raises(ResumeConsistencyError, match="Nenhuma execução real"):
+        app.latest_resumable_run_id("parent")
+
+
+def test_run_status_rejects_unknown_installation() -> None:
+    with pytest.raises(ConfigurationError):
+        service().run_status("missing")
+
+
+def test_latest_never_skips_a_newer_completed_run() -> None:
+    state = FakeStateStore()
+    preserved = _preserved_run(state)
+    _store_copy(
+        state,
+        preserved,
+        run_id="run-2",
+        status=RunStatus.EXECUTED,
+        failed_step=None,
+        started_at="2027-01-01T00:00:00+00:00",
+    )
+
+    with pytest.raises(ResumeConsistencyError, match=r"run-2.*execução concluída"):
+        service(state=state).latest_resumable_run_id("parent")
+
+
+@pytest.mark.parametrize(
+    ("changes", "resumable", "reason"),
+    [
+        ({}, True, "estado preservado"),
+        ({"status": RunStatus.RUNNING}, True, "interrompida sem desfecho"),
+        ({"status": RunStatus.EXECUTED}, False, "execução concluída"),
+        ({"dry_run": True}, False, "dry-run"),
+        ({"status": RunStatus.VALIDATED}, False, "status VALIDATED"),
+        ({"planned_steps": []}, False, "informação suficiente"),
+        ({"configuration_snapshot": None}, False, "configuração crítica"),
+    ],
+)
+def test_assess_resume_follows_resume_rules(changes, resumable: bool, reason: str) -> None:
+    state = FakeStateStore()
+    preserved = _preserved_run(state)
+    _store_copy(state, preserved, **changes)
+
+    assessment = service(state=state).assess_resume("parent", "run-1")
+
+    assert assessment.resumable is resumable
+    assert reason in assessment.reason
+
+
+def test_assess_resume_reports_changed_configuration() -> None:
+    state = FakeStateStore()
+    _preserved_run(state)
+    app = service(state=state)
+    app.config.installations["parent"].database_override = "different_database"
+
+    assessment = app.assess_resume("parent", "run-1")
+
+    assert assessment.resumable is False
+    assert "configuração crítica diverge" in assessment.reason
+
+
+def test_unreadable_manifest_is_listed_without_failing() -> None:
+    class BrokenState(FakeStateStore):
+        def load_manifest(self, installation_id: str, run_id: str) -> RunManifest:
+            if run_id == "broken":
+                raise ValueError("invalid json")
+            return super().load_manifest(installation_id, run_id)
+
+        def list_run_ids(self, installation_id: str) -> list[str]:
+            return [*super().list_run_ids(installation_id), "broken"]
+
+    state = BrokenState()
+    _preserved_run(state)
+
+    report = service(state=state).run_status("parent")
+
+    broken = next(item for item in report.runs if item.run_id == "broken")
+    assert broken.readable is False
+    assert report.latest is not None and report.latest.run_id == "run-1"
+    assessment = service(state=state).assess_resume("parent", "broken")
+    assert assessment.resumable is False and "ilegível" in assessment.reason
