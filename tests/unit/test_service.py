@@ -299,6 +299,27 @@ def test_interrupted_operation_resumes_the_same_original_plan(
     assert operations.contexts[0]["restore_widgets"] is True
 
 
+def test_resume_keeps_tolerated_health_regressions_pending() -> None:
+    state = FakeStateStore()
+    operations = FakeOperations(fail_at="core_update")
+    app = service(operations=operations, state=state)
+    old = app.execute(Operation.UPDATE, "parent", dry_run=False)
+    tolerated = {
+        "step": "wordpress_checkpoint_6.8",
+        "installation_id": "parent",
+        "before": "HEALTHY",
+        "after": "PLUGIN_OR_THEME_CONFLICT",
+        "fatal": "",
+    }
+    old.tolerated_health_regressions = [tolerated]
+    operations.fail_at = None
+
+    resumed = app.resume("parent", old.run_id, dry_run=True)
+
+    assert resumed.tolerated_health_regressions == [tolerated]
+    assert resumed.tolerated_health_regressions is not old.tolerated_health_regressions
+
+
 def test_resume_does_not_reuse_previous_widget_restore_authorization() -> None:
     state = FakeStateStore()
     operations = FakeOperations(fail_at="core_update")

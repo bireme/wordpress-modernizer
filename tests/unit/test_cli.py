@@ -6,8 +6,8 @@ import yaml
 from click.testing import CliRunner
 
 from wp_modernizer.cli.main import cli
-from wp_modernizer.cli.output import emit_plan
-from wp_modernizer.domain.enums import Capability, HealthStatus, RunStatus, StepStatus
+from wp_modernizer.cli.output import TerminalProgressReporter, emit_plan, emit_run_summary
+from wp_modernizer.domain.enums import Capability, HealthStatus, Operation, RunStatus, StepStatus
 from wp_modernizer.domain.models import RunManifest, StepResult
 
 
@@ -276,3 +276,64 @@ def test_plan_human_output_supports_legacy_readiness_payload(capsys) -> None:
     output = capsys.readouterr().out
 
     assert "Execution readiness: BLOCKED" in output
+
+
+def _preserved_manifest() -> RunManifest:
+    current = RunManifest(
+        "run-1", "site", Operation.UPDATE, RunStatus.UPDATE_FAILED_PRESERVED, "now", False
+    )
+    current.failed_step = "wordpress_checkpoint_6.8"
+    current.steps.append(
+        StepResult(
+            "wordpress_checkpoint_6.8",
+            StepStatus.FAILED,
+            True,
+            "Regressão de saúde após a etapa: HEALTHY → WPCLI_PARTIAL; a operação foi "
+            "concluída, mas a validação posterior falhou\nResultado da operação: ok",
+        )
+    )
+    current.fatal_errors = ["PHP Fatal error: DB_PASSWORD=secret-value in plugin.php"]
+    return current
+
+
+def test_preserved_run_summary_shows_cause_and_redacted_fatal(capsys) -> None:
+    emit_run_summary(_preserved_manifest(), "/state/logs/run.log")
+
+    output = capsys.readouterr().out
+    assert "Reason: Regressão de saúde após a etapa: HEALTHY → WPCLI_PARTIAL" in output
+    assert "Fatal: PHP Fatal error:" in output
+    assert "secret-value" not in output
+
+
+def test_tolerated_conflict_is_visible_in_progress_and_summary(capsys) -> None:
+    reporter = TerminalProgressReporter("update")
+    reporter.step_started("wordpress_checkpoint_6.8", 1, 2)
+    reporter.step_finished(
+        StepResult(
+            "wordpress_checkpoint_6.8",
+            StepStatus.EXECUTED,
+            True,
+            "ok",
+            {"health_regression_tolerated": 1.0},
+        ),
+        1,
+        2,
+    )
+    current = RunManifest("run-1", "site", Operation.UPDATE, RunStatus.EXECUTED, "now", False)
+    current.health_after = HealthStatus.HEALTHY
+    current.tolerated_health_regressions = [
+        {
+            "step": "wordpress_checkpoint_6.8",
+            "installation_id": "site",
+            "before": "HEALTHY",
+            "after": "PLUGIN_OR_THEME_CONFLICT",
+            "fatal": "",
+        }
+    ]
+    emit_run_summary(current, "/state/logs/run.log")
+
+    output = capsys.readouterr().out
+    assert "OK (warning: plugin/theme conflict tolerated until final validation)" in output
+    assert (
+        "Resolved transient conflict: wordpress_checkpoint_6.8 (HEALTHY → PLUGIN_OR_THEME_CONFLICT)"
+    ) in output

@@ -32,6 +32,12 @@ Substitua o valor entre aspas pelo ID preservado. `resume` cria outro run, mante
 `original_run_id` e `resumed_from_run_id`, e repete a partir da primeira etapa não concluída.
 Resultados apenas `PLANNED`/`VALIDATED` de um dry-run não contam como execução concluída.
 
+Quando a falha vem de uma regressão de saúde, o `Reason` do terminal começa por
+`Regressão de saúde após a etapa` ou `Validação final`, e a linha `Fatal:` mostra o primeiro erro
+fatal redigido. A mesma mensagem está no checkpoint e no manifesto. Uma regressão tolerada
+pendente (`tolerated_health_regressions`) continua exigindo, após o `resume`, que a saúde final
+volte ao nível anterior à tolerância; veja [operações](operations.md#saúde-após-cada-etapa).
+
 ## O que é comparado na retomada
 
 - **Arquivos:** `LocalFileSystem.fingerprint` usa SHA-256 de caminhos relativos, tamanhos e

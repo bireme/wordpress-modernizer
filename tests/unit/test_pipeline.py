@@ -19,10 +19,10 @@ from wp_modernizer.domain.enums import (
     StepStatus,
 )
 from wp_modernizer.domain.errors import ResumeConsistencyError
-from wp_modernizer.domain.models import PlannedStep, RunManifest, StepResult
+from wp_modernizer.domain.models import CapabilityReport, PlannedStep, RunManifest, StepResult
 from wp_modernizer.domain.widgets import WidgetOption, WidgetSnapshot
 from wp_modernizer.pipeline.runner import PipelineRunner
-from wp_modernizer.pipeline.steps import OperationStep
+from wp_modernizer.pipeline.steps import OperationStep, planned_update_step
 
 
 def manifest(dry_run=False):
@@ -358,3 +358,274 @@ def test_absent_destination_marker_does_not_hide_backup_failure() -> None:
     )
     assert result.status is RunStatus.UPDATE_FAILED_PRESERVED
     assert result.failed_step == "backup_existing_test"
+
+
+# --- Health regression semantics (#34) and transient extension conflicts (#32) ---
+
+FATAL = "PHP Fatal error:  Too few arguments to function WP_Widget::__construct()"
+CHECKPOINT = "wordpress_checkpoint_6.8"
+
+
+def report(status: HealthStatus, *fatal: str) -> CapabilityReport:
+    base = health(status)
+    return CapabilityReport(base.results, status, fatal)
+
+
+def update_step(name: str, operations: FakeOperations) -> OperationStep:
+    return OperationStep(planned_update_step(name, "site"), operations)
+
+
+class CheckpointRecordingState(FakeStateStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.checkpoint_results: list[StepResult] = []
+
+    def save_checkpoint(self, installation_id, run_id, step, report) -> None:
+        self.checkpoint_results.append(step)
+        super().save_checkpoint(installation_id, run_id, step, report)
+
+
+def run_steps(probe_reports, steps, *, state=None, current=None):
+    return PipelineRunner(
+        FakeProbe(list(probe_reports)), state or FakeStateStore(), FakeFileSystem(), FakeClock()
+    ).run(current or manifest(), Path("/site"), steps, {})
+
+
+def test_health_regression_message_reports_the_regression_not_the_success() -> None:
+    result = run_steps(
+        [report(HealthStatus.HEALTHY), report(HealthStatus.WPCLI_PARTIAL, FATAL)],
+        [OperationStep("core", FakeOperations())],
+    )
+
+    message = result.steps[-1].message
+    first_line = message.splitlines()[0]
+    assert result.status is RunStatus.UPDATE_FAILED_PRESERVED
+    assert first_line.startswith("Regressão de saúde após a etapa: HEALTHY → WPCLI_PARTIAL")
+    assert f"Fatal: {FATAL}" in message
+    assert "Resultado da operação: core" in message
+    assert result.steps[-1].metrics["health_regression"] == 1.0
+
+
+def test_checkpoint_and_manifest_record_the_same_failed_outcome() -> None:
+    state = CheckpointRecordingState()
+    result = run_steps(
+        [report(HealthStatus.HEALTHY), report(HealthStatus.WPCLI_PARTIAL, FATAL)],
+        [OperationStep("core", FakeOperations())],
+        state=state,
+    )
+
+    checkpoint = state.checkpoint_results[-1]
+    assert checkpoint.status is StepStatus.FAILED
+    assert checkpoint.message == result.steps[-1].message
+    assert state.manifests[("site", "run")].steps[-1] == checkpoint
+
+
+def test_operation_failure_keeps_its_own_message_even_with_regression() -> None:
+    result = run_steps(
+        [report(HealthStatus.HEALTHY), report(HealthStatus.WPCLI_PARTIAL, FATAL)],
+        [OperationStep("core", FakeOperations(fail_at="core"))],
+    )
+
+    assert result.steps[-1].status is StepStatus.FAILED
+    assert result.steps[-1].message == "core"
+
+
+def test_probe_exception_message_includes_its_cause() -> None:
+    class ExplodingProbe(FakeProbe):
+        def probe(self, installation_path, required_capabilities=None):
+            if self.calls:
+                self.calls.append(installation_path)
+                raise RuntimeError("wp-cli crashed\nstack trace")
+            return super().probe(installation_path, required_capabilities)
+
+    result = PipelineRunner(
+        ExplodingProbe([report(HealthStatus.HEALTHY)]),
+        FakeStateStore(),
+        FakeFileSystem(),
+        FakeClock(),
+    ).run(manifest(), Path("/site"), [OperationStep("core", FakeOperations())], {})
+
+    assert result.steps[-1].message == (
+        "Checkpoint diagnostic failed; TEST preserved: RuntimeError: wp-cli crashed"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "tolerated"),
+    [
+        (CHECKPOINT, True),
+        ("core_update", True),
+        ("core_database_update", True),
+        ("managed_plugin_refresh", False),
+        ("third_party_plugin_update", False),
+        ("widget_validation", False),
+    ],
+)
+def test_only_core_updates_tolerate_extension_conflicts(name: str, tolerated: bool) -> None:
+    expected = frozenset({HealthStatus.PLUGIN_OR_THEME_CONFLICT}) if tolerated else frozenset()
+    assert planned_update_step(name, "site").allowed_health_regressions == expected
+
+
+def test_transient_conflict_resolved_by_extension_updates_completes() -> None:
+    operations = FakeOperations()
+    result = run_steps(
+        [
+            report(HealthStatus.HEALTHY),
+            report(HealthStatus.PLUGIN_OR_THEME_CONFLICT, FATAL),
+            report(HealthStatus.HEALTHY),
+        ],
+        [update_step(CHECKPOINT, operations), update_step("managed_plugin_refresh", operations)],
+    )
+
+    assert result.status is RunStatus.EXECUTED
+    assert result.health_after is HealthStatus.HEALTHY
+    assert result.tolerated_health_regressions == [
+        {
+            "step": CHECKPOINT,
+            "installation_id": "site",
+            "before": "HEALTHY",
+            "after": "PLUGIN_OR_THEME_CONFLICT",
+            "fatal": FATAL,
+        }
+    ]
+    checkpoint = result.steps[0]
+    assert checkpoint.status is StepStatus.EXECUTED
+    assert checkpoint.metrics["health_regression_tolerated"] == 1.0
+    assert "tolerada" in checkpoint.message
+
+
+def test_unresolved_transient_conflict_fails_final_validation() -> None:
+    operations = FakeOperations()
+    result = run_steps(
+        [report(HealthStatus.HEALTHY), report(HealthStatus.PLUGIN_OR_THEME_CONFLICT, FATAL)],
+        [
+            update_step(CHECKPOINT, operations),
+            update_step("third_party_plugin_update", operations),
+            update_step("widget_validation", operations),
+        ],
+    )
+
+    assert result.status is RunStatus.UPDATE_FAILED_PRESERVED
+    assert result.failed_step == "widget_validation"
+    message = result.steps[-1].message
+    assert message.splitlines()[0] == (
+        f"Validação final: a regressão de saúde tolerada em {CHECKPOINT} não foi resolvida "
+        "(HEALTHY → PLUGIN_OR_THEME_CONFLICT)"
+    )
+    assert f"Fatal: {FATAL}" in message
+    assert result.steps[-1].metrics["unresolved_health_regression"] == 1.0
+
+
+def test_tolerated_conflict_on_the_last_step_fails_immediately() -> None:
+    result = run_steps(
+        [report(HealthStatus.HEALTHY), report(HealthStatus.PLUGIN_OR_THEME_CONFLICT)],
+        [update_step(CHECKPOINT, FakeOperations())],
+    )
+
+    assert result.status is RunStatus.UPDATE_FAILED_PRESERVED
+    assert result.failed_step == CHECKPOINT
+
+
+@pytest.mark.parametrize(
+    "critical",
+    [
+        HealthStatus.WPCLI_PARTIAL,
+        HealthStatus.CORE_INCOMPLETE,
+        HealthStatus.DATABASE_UNAVAILABLE,
+        HealthStatus.PHP_CONFIG_ERROR,
+    ],
+)
+def test_critical_regression_in_checkpoint_still_stops_immediately(
+    critical: HealthStatus,
+) -> None:
+    operations = FakeOperations()
+    result = run_steps(
+        [report(HealthStatus.HEALTHY), report(critical)],
+        [update_step(CHECKPOINT, operations), update_step("managed_plugin_refresh", operations)],
+    )
+
+    assert result.failed_step == CHECKPOINT
+    assert operations.calls == [CHECKPOINT]
+    assert result.tolerated_health_regressions == []
+
+
+def test_further_degradation_after_tolerated_conflict_stops() -> None:
+    operations = FakeOperations()
+    result = run_steps(
+        [
+            report(HealthStatus.HEALTHY),
+            report(HealthStatus.PLUGIN_OR_THEME_CONFLICT),
+            report(HealthStatus.WPCLI_PARTIAL),
+        ],
+        [update_step(CHECKPOINT, operations), update_step("managed_plugin_refresh", operations)],
+    )
+
+    assert result.failed_step == "managed_plugin_refresh"
+    assert result.steps[-1].message.startswith(
+        "Regressão de saúde após a etapa: PLUGIN_OR_THEME_CONFLICT → WPCLI_PARTIAL"
+    )
+
+
+def test_site_already_degraded_before_the_run_keeps_previous_behaviour() -> None:
+    operations = FakeOperations()
+    result = run_steps(
+        [report(HealthStatus.PLUGIN_OR_THEME_CONFLICT)],
+        [update_step(CHECKPOINT, operations), update_step("widget_validation", operations)],
+    )
+
+    assert result.status is RunStatus.EXECUTED
+    assert result.tolerated_health_regressions == []
+
+
+def test_resumed_run_still_requires_tolerated_conflict_to_be_resolved() -> None:
+    current = manifest()
+    current.tolerated_health_regressions = [
+        {
+            "step": CHECKPOINT,
+            "installation_id": "site",
+            "before": "HEALTHY",
+            "after": "PLUGIN_OR_THEME_CONFLICT",
+            "fatal": FATAL,
+        }
+    ]
+    result = run_steps(
+        [report(HealthStatus.PLUGIN_OR_THEME_CONFLICT)],
+        [update_step("widget_validation", FakeOperations())],
+        current=current,
+    )
+
+    assert result.status is RunStatus.UPDATE_FAILED_PRESERVED
+    assert result.steps[-1].message.startswith("Validação final:")
+    assert f"Fatal: {FATAL}" in result.steps[-1].message
+
+
+def test_other_planned_transient_states_keep_previous_semantics() -> None:
+    planned = PlannedStep(
+        name="copy_files",
+        mutable=True,
+        idempotent=True,
+        completion_probe="probe",
+        partial_recovery="repeat",
+        installation_id="site",
+        capability=StepCapability.MUTABLE_WITHOUT_SAFE_DRY_RUN,
+        allowed_health_regressions=frozenset({HealthStatus.WPCLI_PARTIAL}),
+    )
+    result = run_steps(
+        [report(HealthStatus.HEALTHY), report(HealthStatus.WPCLI_PARTIAL)],
+        [OperationStep(planned, FakeOperations())],
+    )
+
+    assert result.status is RunStatus.EXECUTED
+    assert result.steps[0].message == "copy_files"
+    assert result.tolerated_health_regressions == []
+
+
+def test_dry_run_never_records_tolerated_conflicts() -> None:
+    result = run_steps(
+        [report(HealthStatus.HEALTHY), report(HealthStatus.PLUGIN_OR_THEME_CONFLICT)],
+        [update_step(CHECKPOINT, FakeOperations())],
+        current=manifest(dry_run=True),
+    )
+
+    assert result.steps[0].status is StepStatus.PLANNED
+    assert result.tolerated_health_regressions == []

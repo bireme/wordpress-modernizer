@@ -18,6 +18,35 @@ Cada checkpoint atualiza o Core para a versão exata, executa
 `core update-db`, verifica a versão e checksums, valida bootstrap reduzido e somente então grava o
 checkpoint. Uma falha interrompe a rota e preserva a cópia de TESTE.
 
+### Saúde após cada etapa
+
+Depois de cada etapa executada, o runner sonda novamente a instalação e compara a saúde com a
+da etapa anterior. Se a operação foi concluída mas a saúde piorou, a etapa fica `FAILED` e a
+mensagem informa a regressão como causa (`Regressão de saúde após a etapa: ANTES → DEPOIS`),
+seguida do primeiro erro fatal e do resultado original da operação. Terminal, checkpoint e
+manifesto registram o mesmo status e a mesma mensagem.
+
+Os checkpoints `wordpress_checkpoint_*` (e `core_update`/`core_database_update`) atualizam o
+Core com `--skip-plugins --skip-themes` e validam o bootstrap reduzido. Nessas etapas, a
+transição para `PLUGIN_OR_THEME_CONFLICT` — bootstrap reduzido funcional e bootstrap completo
+com falha — é tolerada como incompatibilidade transitória de plugin ou tema, porque as etapas
+seguintes podem atualizar a extensão responsável. A tolerância:
+
+- é registrada em `tolerated_health_regressions` no manifesto (etapa, instalação, saúde antes
+  e depois, primeiro erro fatal) e exibida como aviso no terminal;
+- não se aplica a `WPCLI_PARTIAL`, `CORE_INCOMPLETE`, `DATABASE_UNAVAILABLE`,
+  `PHP_CONFIG_ERROR` ou outras regressões, que continuam interrompendo imediatamente;
+- não impede que uma piora adicional em etapa posterior interrompa a execução;
+- não desativa plugins nem temas.
+
+Na última etapa de uma execução real com tolerância registrada, a saúde final precisa ser igual
+ou melhor que a saúde anterior à primeira regressão tolerada. Caso contrário, a última etapa fica
+`FAILED` com a mensagem `Validação final: a regressão de saúde tolerada em … não foi resolvida`
+e o estado é preservado. Execuções sem tolerância, inclusive de sites que já começam degradados,
+mantêm o comportamento anterior. A lista é copiada por `resume`, então a validação final também
+vale para execuções retomadas. Manifestos anteriores a esta regra não possuem tolerância nos
+`planned_steps` persistidos e retomam com a política original.
+
 Se a instalação já está em 6.8 e `current` ainda não é compatível com essa versão, o plano mantém
 somente `latest` como destino, mas faz o preflight com um runtime moderno compatível configurado.
 Depois da atualização, a validação final ocorre sob `current`.

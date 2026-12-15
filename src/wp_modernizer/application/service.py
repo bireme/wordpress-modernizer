@@ -439,6 +439,9 @@ class ModernizerService:
             ),
             managed_plugin_changes=managed_plugin_changes,
             configuration_snapshot=old.configuration_snapshot,
+            # Tolerated transient regressions stay pending across resume: the final step
+            # must still prove they were resolved.
+            tolerated_health_regressions=[dict(item) for item in old.tolerated_health_regressions],
         )
         result = self._runner.run(
             new,
